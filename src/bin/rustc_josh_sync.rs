@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use toml_edit::Document;
 
 const DEFAULT_CONFIG_PATH: &str = "josh-sync.toml";
+const EXIT_CODE_NOTHING_TO_PULL: i32 = 2;
 
 #[derive(clap::Parser)]
 struct Args {
@@ -125,6 +126,15 @@ fn main() -> anyhow::Result<()> {
             allow_noop,
             shared,
         } => {
+            if allow_noop {
+                if !prompt(
+                    "WARNING: merging an empty pull can break the state of the subtree, which can only be fixed with a force-push. Do you really want to continue?",
+                    true,
+                ) {
+                    std::process::exit(EXIT_CODE_NOTHING_TO_PULL);
+                }
+            }
+
             let ctx = load_context(shared.config_path, shared.rust_version_path)?;
             let josh = get_josh_proxy(shared.josh_proxy, shared.verbose)?;
             let sync = GitSync::new(ctx.clone(), josh, shared.verbose);
@@ -153,7 +163,7 @@ fn main() -> anyhow::Result<()> {
                 Err(RustcPullError::NothingToPull) => {
                     eprintln!("Nothing to pull");
                     if !allow_noop {
-                        std::process::exit(2);
+                        std::process::exit(EXIT_CODE_NOTHING_TO_PULL);
                     }
                 }
                 Err(RustcPullError::PullFailed(error)) => {
