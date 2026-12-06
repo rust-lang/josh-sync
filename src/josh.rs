@@ -7,8 +7,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 const JOSH_PORT: u16 = 42042;
+
 /// Version of `josh-proxy` that should be downloaded for the user.
-const JOSH_VERSION: &str = "r26.08.28";
+const JOSH_VERSION: &[&str] = &["--rev", "0bd020f7af3eb5b73084529c572d775f0a7f3d45"];
 
 pub struct JoshProxy {
     path: PathBuf,
@@ -142,11 +143,10 @@ fn try_install_josh_program(program: JoshProgram, verbose: bool) -> Option<PathB
         "--locked",
         "--git",
         "https://github.com/josh-project/josh",
-        "--tag",
-        JOSH_VERSION,
         "--root",
         install_dir.to_str()?,
     ];
+    args.extend(JOSH_VERSION);
 
     args.push(krate);
 
