@@ -9,7 +9,7 @@ use std::time::Duration;
 const JOSH_PORT: u16 = 42042;
 
 /// Version of `josh-proxy` that should be downloaded for the user.
-const JOSH_VERSION: &[&str] = &["--rev", "0bd020f7af3eb5b73084529c572d775f0a7f3d45"];
+const JOSH_VERSION: &[&str] = &["--tag", "r26.12.04"];
 
 pub struct JoshProxy {
     path: PathBuf,
