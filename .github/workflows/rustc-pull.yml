@@ -1,4 +1,6 @@
-name: 'Josh Subtree Sync'
+# This workflow should be used from a subtree repository to perform subtree pulls from
+# rust-lang/rust.
+name: 'Josh Subtree Sync Pull'
 
 on:
   workflow_call:
@@ -46,7 +48,7 @@ on:
         description: 'Zulip API token for authentication'
         required: false
 
-permissions: {}
+permissions: { }
 
 jobs:
   perform-pull:
