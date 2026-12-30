@@ -58,6 +58,12 @@ enum Command {
 
         /// Your GitHub usename where the fork is located
         username: String,
+
+        /// If passed, force push the resulting commit to the specified branch, even if the branch
+        /// already exists.
+        #[arg(long)]
+        force: bool,
+
         #[clap(flatten)]
         shared: SharedArgs,
     },
@@ -178,13 +184,14 @@ fn main() -> anyhow::Result<()> {
         Command::Push {
             username,
             branch,
+            force,
             shared,
         } => {
             let ctx = load_context(shared.config_path, shared.rust_version_path)?;
             let josh = get_josh_proxy(shared.josh_proxy, shared.verbose)?;
             let sync = GitSync::new(ctx.clone(), josh, shared.verbose);
             if let Err(error) = sync
-                .rustc_push(&username, &branch)
+                .rustc_push(&username, &branch, force)
                 .context("cannot perform push")
             {
                 if !shared.verbose {

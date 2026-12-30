@@ -303,7 +303,7 @@ You can then finish the merge and create the pull PR manually."#,
         })
     }
 
-    pub fn rustc_push(&self, username: &str, branch: &str) -> anyhow::Result<()> {
+    pub fn rustc_push(&self, username: &str, branch: &str, force: bool) -> anyhow::Result<()> {
         ensure_clean_git_state(self.verbose)?;
 
         let base_upstream_sha = self.context.last_upstream_sha.clone().unwrap_or_default();
@@ -328,13 +328,14 @@ You can then finish the merge and create the pull PR manually."#,
         // file to find out which commit that would be.
         println!("Preparing {user_upstream_url} (base: {base_upstream_sha})...");
 
-        // Check if the remote branch doesn't already exist
-        if run_command_at(
-            &["git", "fetch", &user_upstream_url, branch],
-            &rustc_git,
-            self.verbose,
-        )
-        .is_ok()
+        // If not using --force, check if the remote branch doesn't already exist
+        if !force
+            && run_command_at(
+                &["git", "fetch", &user_upstream_url, branch],
+                &rustc_git,
+                self.verbose,
+            )
+            .is_ok()
         {
             return Err(anyhow::anyhow!(
                 "The branch '{branch}' seems to already exist in '{user_upstream_url}'. Please delete it and try again."
@@ -355,25 +356,22 @@ You can then finish the merge and create the pull PR manually."#,
         .context("cannot download latest upstream SHA")?;
 
         // And push it to the user's fork's branch
-        run_command_at(
-            &[
-                "git",
-                "push",
-                &user_upstream_url,
-                &format!("{base_upstream_sha}:refs/heads/{branch}"),
-            ],
-            &rustc_git,
-            self.verbose,
-        )
-        .context("cannot push to your fork")?;
+        let push_ref = format!("{base_upstream_sha}:refs/heads/{branch}");
+        let mut args = vec!["git", "push", &user_upstream_url, &push_ref];
+        if force {
+            args.push("--force");
+        }
+        run_command_at(&args, &rustc_git, self.verbose).context("cannot push to your fork")?;
         println!();
 
         // Do the actual push from the subtree git repo
         println!("Pushing changes...");
-        run_command(
-            &["git", "push", &josh_url, &format!("HEAD:{branch}")],
-            self.verbose,
-        )?;
+        let push_ref = format!("HEAD:{branch}");
+        let mut args = vec!["git", "push", &josh_url, &push_ref];
+        if force {
+            args.push("--force");
+        }
+        run_command(&args, self.verbose)?;
         println!();
 
         // Do a round-trip check to make sure the push worked as expected.
