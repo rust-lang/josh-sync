@@ -328,41 +328,52 @@ You can then finish the merge and create the pull PR manually."#,
         // file to find out which commit that would be.
         println!("Preparing {user_upstream_url} (base: {base_upstream_sha})...");
 
-        // If not using --force, check if the remote branch doesn't already exist
-        if !force
-            && run_command_at(
-                &["git", "fetch", &user_upstream_url, branch],
+        let branch_exists = run_command_at(
+            &["git", "fetch", &user_upstream_url, branch],
+            &rustc_git,
+            self.verbose,
+        )
+        .is_ok();
+
+        // Josh (or at least the way we use it) requires the target branch exists.
+        // There are three cases that can occur here:
+        // - If the branch doesn't exist, create it by pushing the base upstream SHA to it.
+        // - If the branch exists, and we are force pushing, let Josh overwrite it.
+        // - If the branch exists, and we are not force pushing, error out, to avoid overwriting
+        //   existing code in the branch.
+        if !branch_exists {
+            println!("Creating the `{branch}` branch...");
+
+            // Download the base upstream SHA
+            run_command_at(
+                &[
+                    "git",
+                    "fetch",
+                    &format!("https://github.com/{DEFAULT_UPSTREAM_REPO}"),
+                    &base_upstream_sha,
+                ],
                 &rustc_git,
                 self.verbose,
             )
-            .is_ok()
-        {
+            .context("cannot download latest upstream SHA")?;
+
+            // And push it to the user's fork's branch
+            run_command_at(
+                &[
+                    "git",
+                    "push",
+                    &user_upstream_url,
+                    &format!("{base_upstream_sha}:refs/heads/{branch}"),
+                ],
+                &rustc_git,
+                self.verbose,
+            )
+            .context("cannot push to your fork")?;
+        } else if !force {
             return Err(anyhow::anyhow!(
                 "The branch '{branch}' seems to already exist in '{user_upstream_url}'. Please delete it and try again."
             ));
         }
-
-        // Download the base upstream SHA
-        run_command_at(
-            &[
-                "git",
-                "fetch",
-                &format!("https://github.com/{DEFAULT_UPSTREAM_REPO}"),
-                &base_upstream_sha,
-            ],
-            &rustc_git,
-            self.verbose,
-        )
-        .context("cannot download latest upstream SHA")?;
-
-        // And push it to the user's fork's branch
-        let push_ref = format!("{base_upstream_sha}:refs/heads/{branch}");
-        let mut args = vec!["git", "push", &user_upstream_url, &push_ref];
-        if force {
-            args.push("--force");
-        }
-        run_command_at(&args, &rustc_git, self.verbose).context("cannot push to your fork")?;
-        println!();
 
         // Do the actual push from the subtree git repo
         println!("Pushing changes...");
