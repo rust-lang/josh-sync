@@ -1,0 +1,187 @@
+# This workflow should be used from the rust-lang/rust repository to perform subtree pushes.
+name: 'Josh Subtree Sync Push'
+
+on:
+  workflow_call:
+    inputs:
+      github-app-client-id:
+        description: 'Client ID of a GitHub app that will create the sync PR'
+        required: true
+        type: string
+      pr-title:
+        description: 'Title of the opened pull request'
+        required: true
+        type: string
+      branch-name:
+        description: 'Name of the branch to create for the sync'
+        required: true
+        type: string
+      repository:
+        description: 'Subtree repository that will be pushed to rust-lang/rust'
+        required: true
+        type: string
+      zulip-bot-email:
+        description: 'Zulip bot email address'
+        required: false
+        type: string
+      zulip-stream-id:
+        description: 'Zulip stream ID for notifications'
+        required: false
+        type: string
+      zulip-topic:
+        description: 'Zulip topic for notifications'
+        default: 'Subtree sync automation'
+        required: false
+        type: string
+      environment:
+        description: 'GitHub Actions environment that will be used to access secrets'
+        required: false
+        type: string
+    secrets:
+      zulip-api-token:
+        description: 'Zulip API token for authentication'
+        required: false
+
+permissions: { }
+
+jobs:
+  perform-push:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    outputs:
+      pr_url: ${{ steps.update-pr.outputs.pr_url }}
+      push_result: ${{ steps.josh-sync.outputs.push_result }}
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repository }}
+          fetch-depth: '0'
+          persist-credentials: false
+
+      - name: Install stable Rust toolchain
+        run: rustup update stable
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          cache-directories: "/home/runner/.cache/rustc-josh"
+
+      - name: Install rustc-josh-sync
+        run: cargo install --locked --git https://github.com/rust-lang/josh-sync
+
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app-token
+        with:
+          client-id: ${{ inputs.github-app-client-id }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Configure git
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BOT_USERNAME: ${{ steps.app-token.outputs.app-slug }}[bot]
+        run: |
+          BOT_ID=$(gh api "/users/${BOT_USERNAME}" --jq .id)
+          git config --global user.name ${BOT_USERNAME}
+          git config --global user.email "${BOT_ID}+${BOT_USERNAME}@users.noreply.github.com"
+          gh auth setup-git
+
+      - name: Perform josh sync
+        id: josh-sync
+        shell: bash {0}
+        env:
+          BRANCH: ${{ inputs.branch-name }}
+          OWNER: ${{ github.repository_owner }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          # Push directly to rust-lang/rust
+          rustc-josh-sync push "${BRANCH}" "${OWNER}" --force
+          exitcode=$?
+
+          if [ $exitcode -eq 0 ]; then
+            echo "push_result=push-finished" >> $GITHUB_OUTPUT
+          else
+            echo "push_result=failed" >> $GITHUB_OUTPUT
+          fi
+
+          exit ${exitcode}
+
+      - name: Create or update pull request
+        id: update-pr
+        if: ${{ steps.josh-sync.outputs.push_result == 'push-finished' }}
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          REPOSITORY: ${{ inputs.repository }}
+          BRANCH: ${{ inputs.branch-name }}
+          PR_TITLE: ${{ inputs.pr-title }}
+          PR_AUTHOR: '${{ steps.app-token.outputs.app-slug }}[bot]'
+        run: |
+          # Check if an open pull request already exists
+          RESULT=`gh pr list --author "${PR_AUTHOR}" --state open -q "map(select(.title==\"${PR_TITLE}\")) | length" --json title`
+          if [[ "$RESULT" -eq 0 ]]; then
+            echo "Creating new pull request"
+            COMMIT=$(git rev-parse HEAD)
+            PR_URL=`gh pr create --head "${BRANCH}" --title "${PR_TITLE}" --body "Subtree update of ${REPOSITORY} to https://github.com/${REPOSITORY}/commit/${COMMIT}."`
+            echo "Created pull request ${PR_URL}"
+            echo "pr_url=$PR_URL" >> $GITHUB_OUTPUT
+          else
+            PR_URL=`gh pr list --author "${PR_AUTHOR}" --state open -q "map(select(.title==\"${PR_TITLE}\")) | .[0].url" --json url,title`
+            echo "Updating pull request ${PR_URL}"
+            echo "pr_url=$PR_URL" >> $GITHUB_OUTPUT
+          fi
+
+  send-zulip-notification:
+    needs: [ perform-push ]
+    if: ${{ !cancelled() && inputs.zulip-stream-id != '' }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app-token
+        with:
+          client-id: ${{ inputs.github-app-client-id }}
+          permission-pull-requests: read
+
+      - name: Compute message
+        id: create-message
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPOSITORY: ${{ inputs.repository }}
+          PR_TITLE: ${{ inputs.pr-title }}
+          PR_AUTHOR: '${{ steps.app-token.outputs.app-slug }}[bot]'
+        run: |
+          if [ "${{ needs.perform-push.result }}" == "failure" ]; then
+            WORKFLOW_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo "message=Josh ${REPOSITORY} subtree sync failed. Check out the [workflow URL]($WORKFLOW_URL)." >> $GITHUB_OUTPUT
+          else
+            CREATED_AT=`gh pr list --author "${PR_AUTHOR}" --state open -q "map(select(.title==\"${PR_TITLE}\")) | .[0].createdAt" --json createdAt,title`
+            PR_URL=`gh pr list --author "${PR_AUTHOR}" --state open -q "map(select(.title==\"${PR_TITLE}\")) | .[0].url" --json url,title`
+            week_ago=$(date +%F -d '7 days ago')
+
+            # If there is an open PR that is at least a week old, post a message about it
+            if [[ -n $CREATED_AT && $CREATED_AT < $week_ago ]]; then
+              echo "message=A PR with a ${REPOSITORY} Josh subtree sync has been opened for more than a week. Check out the [PR](${PR_URL})." >> $GITHUB_OUTPUT
+            fi
+          fi
+
+      - name: Send Zulip message
+        if: ${{ steps.create-message.outputs.message != '' }}
+        uses: zulip/github-actions-zulip/send-message@e4c8f27c732ba9bd98ac6be0583096dea82feea5 # v1.0.2
+        with:
+          api-key: ${{ secrets.zulip-api-token }}
+          email: ${{ inputs.zulip-bot-email }}
+          organization-url: "https://rust-lang.zulipchat.com"
+          to: ${{ inputs.zulip-stream-id }}
+          type: "stream"
+          topic: ${{ inputs.zulip-topic }}
+          content: ${{ steps.create-message.outputs.message }}
